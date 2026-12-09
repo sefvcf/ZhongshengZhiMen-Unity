@@ -8,7 +8,7 @@ namespace ZhongshengZhiMen
     /// [M] 全境大地图的缩放 / 平移 / 双指捏合交互。
     /// 只负责 content 的 localScale 与 anchoredPosition，标记由 HUD 反向缩放保持屏幕尺寸恒定。
     /// </summary>
-    public class SpiritMapViewport : MonoBehaviour, IScrollHandler, IBeginDragHandler, IDragHandler, IEndDragHandler
+    public class SpiritMapViewport : MonoBehaviour, IScrollHandler, IDragHandler
     {
         public RectTransform viewport;
         public RectTransform content;
@@ -19,8 +19,6 @@ namespace ZhongshengZhiMen
         public System.Action onViewChanged;
 
         private Vector2 _pan = Vector2.zero;
-        private Vector2 _dragStartPan;
-        private bool _dragging;
         private float _pinchPrev = -1f;
 
         public float Zoom => zoom;
@@ -109,21 +107,17 @@ namespace ZhongshengZhiMen
             ZoomAt(eventData.scrollDelta.y * 0.12f, lp, viewport.rect.size);
         }
 
-        public void OnBeginDrag(PointerEventData eventData)
-        {
-            _dragging = true;
-            _dragStartPan = _pan;
-        }
-
         public void OnDrag(PointerEventData eventData)
         {
-            if (!_dragging) return;
-            _pan = _dragStartPan + eventData.delta * (canvas != null ? canvas.scaleFactor : 1f);
+            if (viewport == null || Input.touchCount > 1) return;
+            // UGUI 在捏合结束后仍向留下的手指发 Drag。用本帧位移接着当前缩放锚点平移。
+            var camera = UICam;
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(viewport, eventData.position, camera, out var current) ||
+                !RectTransformUtility.ScreenPointToLocalPointInRectangle(viewport, eventData.position - eventData.delta, camera, out var previous)) return;
+            _pan += current - previous;
             ClampPan();
             Apply();
         }
-
-        public void OnEndDrag(PointerEventData eventData) => _dragging = false;
 
         private void Update()
         {

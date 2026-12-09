@@ -95,7 +95,7 @@ namespace ZhongshengZhiMen
             int key = (c32.r << 24) | (c32.g << 16) | (c32.b << 8) | c32.a;
             if (!_sharedParticleMats.TryGetValue(key, out Material m) || m == null)
             {
-                m = new Material(_particleShader) { color = col };
+                m = AmbientAtmosphereFX.SoftParticleMaterial(_particleShader, col);
                 _sharedParticleMats[key] = m;
             }
             return m;
@@ -133,13 +133,7 @@ namespace ZhongshengZhiMen
             var rend = go.GetComponent<ParticleSystemRenderer>();
             if (_footstepDustMat == null)
             {
-                _footstepDustMat = new Material(_particleShader);
-                _footstepDustMat.SetFloat("_Surface", 1f);
-                _footstepDustMat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                _footstepDustMat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                _footstepDustMat.SetInt("_ZWrite", 0);
-                _footstepDustMat.renderQueue = 3000;
-                _footstepDustMat.color = Color.white;
+                _footstepDustMat = AmbientAtmosphereFX.SoftParticleMaterial(_particleShader, Color.white);
             }
             rend.sharedMaterial = _footstepDustMat;
             rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -192,13 +186,9 @@ namespace ZhongshengZhiMen
                 float a = i * Mathf.PI * 2f / 32f;
                 lr.SetPosition(i, new Vector3(Mathf.Cos(a), 0f, Mathf.Sin(a)));
             }
-            var mat = new Material(_particleShader);
-            mat.SetFloat("_Surface", 1f);
-            mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-            mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-            mat.SetInt("_ZWrite", 0);
+            var mat = new Material(_particleShader) { color = new Color(0.86f, 0.96f, 1.0f, 0.42f) };
+            AmbientAtmosphereFX.MakeSoftTransparent(mat, null);
             mat.renderQueue = 3050;
-            mat.color = new Color(0.86f, 0.96f, 1.0f, 0.42f);
             lr.material = mat;
 
             var fx = go.AddComponent<ExpandingRingFx>();
@@ -846,11 +836,12 @@ namespace ZhongshengZhiMen
         private void Update()
         {
             _age += Time.unscaledDeltaTime;
+            // 到期这帧直接销毁，不再把缩放写成 0（零缩放的 MeshRenderer 会在销毁前再渲染一帧）。
+            if (_age >= duration) { Destroy(gameObject); return; }
             float t = Mathf.Clamp01(_age / Mathf.Max(0.05f, duration));
             float env = t < 0.35f ? Mathf.Lerp(0.2f, 1.0f, t / 0.35f) : Mathf.Lerp(1.0f, 0.0f, (t - 0.35f) / 0.65f);
             transform.localScale = Vector3.one * (peakScale * env);
             transform.Rotate(0f, 0f, 180f * Time.unscaledDeltaTime, Space.Self);
-            if (_age >= duration) Destroy(gameObject);
         }
 
         private void OnDestroy()

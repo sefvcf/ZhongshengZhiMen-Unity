@@ -221,6 +221,14 @@ namespace ZhongshengZhiMen.EditorTools
 
         public static void UpgradeMaterialsAndTerrainDetails()
         {
+            // 已生成的场景沿用同一个微粒材质，原地改成柔边透明即可，不必重建大世界
+            bool hasMote = AssetDatabase.LoadAssetAtPath<Material>(ZhongshengWorldBuilder.SoftMoteMaterialPath) != null;
+            bool hasLegacyMote = AssetDatabase.LoadAssetAtPath<Material>(ZhongshengWorldBuilder.LegacySoftMoteMaterialPath) != null;
+            // 新旧两份并存时 EnsureSoftMoteMaterial 会报冲突并跳过，下面开 Instancing 也跳过这两份，等人工确认后再处理
+            bool moteConflict = hasMote && hasLegacyMote;
+            if (hasMote || hasLegacyMote)
+                ZhongshengWorldBuilder.EnsureSoftMoteMaterial();
+
             // Enable GPU Instancing across all generated materials cleanly
             string[] matGuids = AssetDatabase.FindAssets("t:Material", new[] { "Assets/Generated" });
             int matUpdated = 0;
@@ -229,6 +237,7 @@ namespace ZhongshengZhiMen.EditorTools
                 string path = AssetDatabase.GUIDToAssetPath(matGuids[i]);
                 var mat = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (mat == null || mat.shader == null) continue;
+                if (moteConflict && (path == ZhongshengWorldBuilder.SoftMoteMaterialPath || path == ZhongshengWorldBuilder.LegacySoftMoteMaterialPath)) continue;
                 if (!mat.enableInstancing)
                 {
                     mat.enableInstancing = true;
@@ -273,10 +282,54 @@ namespace ZhongshengZhiMen.EditorTools
             return 1;
         }
 
+        // 老场景里生成器直接 new 的粒子材质没贴图、还是不透明，会画成方块。只迁移能确认出自生成器的两类：
+        // 1. 烹饪蒸汽资产（ForagingAndCookingBuilder 每次重建都删了重做）：原地改。
+        // 2. 小镇喷泉水雾、锻炉火星（TownHubBuilder 按对象名生成，材质内嵌在场景里）：内嵌材质可能被别的 renderer 共用，
+        //    不原地改，只给这两类对象换一份新材质。
+        // 美术自建、跨场景共用或出处不明的材质一律不动；已有贴图或已是透明的也不动。
+        private const string GeneratorSteamMatPath = "Assets/Generated/PBRMats/Foraging_SteamParticle.mat";
+        private static readonly string[] GeneratorEmbeddedParticleObjects = { "FountainSpray", "FireFlameSparks" };
+
+        private static bool IsHardUntexturedParticleMat(Material m) =>
+            m != null && m.shader != null && m.shader.name == "Universal Render Pipeline/Particles/Unlit"
+            && m.GetTexture("_BaseMap") == null && m.GetFloat("_Surface") < 0.5f;
+
+        internal static void MigrateGeneratorHardParticles(UnityEngine.SceneManagement.Scene scene)
+        {
+            Texture2D softDot = null;
+            var steam = AssetDatabase.LoadAssetAtPath<Material>(GeneratorSteamMatPath);
+            if (IsHardUntexturedParticleMat(steam))
+            {
+                softDot = ZhongshengWorldBuilder.EnsureSoftDotTexture();
+                AmbientAtmosphereFX.MakeSoftTransparent(steam, softDot);
+                EditorUtility.SetDirty(steam);
+            }
+
+            var replaced = new System.Collections.Generic.Dictionary<Material, Material>();
+            foreach (var pr in UnityEngine.Object.FindObjectsByType<ParticleSystemRenderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if (pr.gameObject.scene != scene || Array.IndexOf(GeneratorEmbeddedParticleObjects, pr.gameObject.name) < 0) continue;
+                var pm = pr.sharedMaterial;
+                if (!IsHardUntexturedParticleMat(pm) || !string.IsNullOrEmpty(AssetDatabase.GetAssetPath(pm))) continue;
+                if (!replaced.TryGetValue(pm, out var soft))
+                {
+                    if (softDot == null) softDot = ZhongshengWorldBuilder.EnsureSoftDotTexture();
+                    soft = AmbientAtmosphereFX.SoftParticleMaterial(pm.shader, pm.color, softDot);
+                    soft.name = pm.name;
+                    replaced[pm] = soft;
+                }
+                pr.sharedMaterial = soft;
+                EditorUtility.SetDirty(pr);
+                EditorSceneManager.MarkSceneDirty(scene);
+            }
+        }
+
         public static void UpgradeSceneInPlace()
         {
             if (!File.Exists(ScenePath)) ZhongshengWorldBuilder.BuildFullOpenWorld();
             var scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Single);
+
+            MigrateGeneratorHardParticles(scene);
 
             // Sync active URP asset onto GraphicsSettings & QualitySettings
             var urp = AssetDatabase.LoadAssetAtPath<UniversalRenderPipelineAsset>("Assets/Generated/URP_Photoreal_Pipeline.asset");

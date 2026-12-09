@@ -29,6 +29,9 @@ namespace ZhongshengZhiMen
         private bool _touchVisible;
         private bool _dynamicJoystick;
         private float _joyScale = 1f;
+        private RectTransform _dockRt;
+        private const float DockButtonGap = 5f;
+        private Vector2 _fitSize = new Vector2(-1f, -1f);
         private float _btnScale = 1f;
         private float _opacity = 0.85f;
         private bool _previewMode;
@@ -253,6 +256,13 @@ namespace ZhongshengZhiMen
             {
                 atkHandler.lookOwner = this;
                 atkHandler.forwardDragToLook = true;
+                // 系统取消触摸（来电、下拉通知栏等）不出招、不放箭：只撤掉蓄力和拉弓。
+                atkHandler.onCancel = () =>
+                {
+                    _atkHoldStart = -1f;
+                    var ar = AAACombatController.Instance != null ? AAACombatController.Instance.Archery : null;
+                    if (ar != null) ar.touchAimHeld = false;
+                };
             }
             _attackBtnBg = atkBtn.GetComponent<Image>();
             _attackBtnLabel = atkBtn.GetComponentInChildren<Text>();
@@ -352,12 +362,13 @@ namespace ZhongshengZhiMen
             _smartInteractBtn.SetActive(false);
 
             // Dev Flight Ascend / Descend touch controls (auto-visible ONLY when Dev Flight is active!)
+            // 放在弓箭两键左侧的空档：原位置 (-280, 224) 的「下降」与锁定键交叠 38×48、与大招键交叠 7×70，按锁定会触发下降
             _flightBtnsRoot = new GameObject("TouchFlightVertical");
             _flightBtnsRoot.transform.SetParent(_actionArcRt, false);
             var flRt = _flightBtnsRoot.AddComponent<RectTransform>();
             flRt.anchorMin = new Vector2(1f, 0f); flRt.anchorMax = new Vector2(1f, 0f);
             flRt.pivot = new Vector2(1f, 0f);
-            flRt.anchoredPosition = new Vector2(-280f, 224f);
+            flRt.anchoredPosition = new Vector2(-398f, 82f);
             flRt.sizeDelta = new Vector2(84f, 160f);
             CreateRoundTouchButton(flRt, "Btn_FlyUp", "▲\n上升", new Vector2(-42f, 118f), 70f,
                 new Color(0.08f, 0.22f, 0.28f, 0.90f), JadeCyan, 13,
@@ -371,6 +382,7 @@ namespace ZhongshengZhiMen
             var dockGo = new GameObject("TouchSixSystemDock");
             dockGo.transform.SetParent(_root.transform, false);
             var dockRt = dockGo.AddComponent<RectTransform>();
+            _dockRt = dockRt;
             dockRt.anchorMin = new Vector2(1f, 0.52f);
             dockRt.anchorMax = new Vector2(1f, 0.52f);
             dockRt.pivot = new Vector2(1f, 0.5f);
@@ -386,7 +398,7 @@ namespace ZhongshengZhiMen
                 bRt.anchorMin = new Vector2(0f, 1f); bRt.anchorMax = new Vector2(1f, 1f);
                 bRt.pivot = new Vector2(0.5f, 1f);
                 bRt.anchoredPosition = new Vector2(0f, -i * 41f);
-                bRt.sizeDelta = new Vector2(0f, 36f);
+                bRt.sizeDelta = new Vector2(0f, 41f - DockButtonGap);
                 var bImg = bGo.AddComponent<Image>();
                 bImg.sprite = UIItemIconFactory.GetBotwSlotTileSprite();
                 bImg.type = Image.Type.Sliced;
@@ -426,10 +438,68 @@ namespace ZhongshengZhiMen
             }
             if (_canvasGroup != null) _canvasGroup.alpha = _opacity;
             if (_joyRingRt != null) _joyRingRt.localScale = Vector3.one * _joyScale;
-            if (_actionArcRt != null) _actionArcRt.localScale = Vector3.one * _btnScale;
+            _fitSize = new Vector2(-1f, -1f);   // 按键弧缩放和避让由 LateUpdate 按画布尺寸重算
             var jh = _joyAreaRt != null ? _joyAreaRt.GetComponent<VirtualJoystickHandler>() : null;
             if (jh != null) jh.dynamicMode = _dynamicJoystick;
             SyncVisibility();
+        }
+
+        // CanvasScaler 在 Update 更新。等新的安全区尺寸生效，再把六系按钮放在按键弧与任务栏之间。
+        private void LateUpdate()
+        {
+            if (_root == null || !_root.activeInHierarchy || _actionArcRt == null || _dockRt == null) return;
+            Vector2 size = ((RectTransform)_root.transform).rect.size;
+            if (size == _fitSize) return;
+            _fitSize = size;
+            const float gap = 8f;
+            float arcBottom = _actionArcRt.anchoredPosition.y;
+            float dockTopLimit = size.y - AAACanvasHUD.TouchQuestBottomInset - gap;
+            float dockHeight = _dockRt.rect.height;
+            float s = Mathf.Clamp((dockTopLimit - dockHeight - gap - arcBottom) / 261f, 0.75f, _btnScale);
+            _actionArcRt.localScale = Vector3.one * s;
+
+            // 小号布局下 E 键也可能伸进六系栏。按键都锚在弧的右下角，坐标和缩放可直接换算。
+            float dockLeft = _dockRt.anchoredPosition.x - _dockRt.rect.width;
+            float dockBottomLimit = arcBottom;
+            for (int i = 0; i < _actionArcRt.childCount; i++)
+            {
+                var child = (RectTransform)_actionArcRt.GetChild(i);
+                float right = _actionArcRt.anchoredPosition.x + (child.anchoredPosition.x + child.rect.xMax) * s;
+                if (right > dockLeft)
+                    dockBottomLimit = Mathf.Max(dockBottomLimit, arcBottom + (child.anchoredPosition.y + child.rect.yMax) * s);
+            }
+            dockBottomLimit += gap;
+            // 最后一键下方还有一格空隙。仅在最小按键弧仍放不下时，才缩小六系栏。
+            float buttonSpan = dockHeight - DockButtonGap;
+            float dockScale = Mathf.Clamp01((dockTopLimit - dockBottomLimit) / buttonSpan);
+            _dockRt.localScale = Vector3.one * dockScale;
+            float halfHeight = dockHeight * dockScale * 0.5f;
+            float anchorY = size.y * _dockRt.anchorMin.y;
+            float dockTop = Mathf.Clamp(anchorY + 12f + halfHeight, dockBottomLimit + buttonSpan * dockScale, dockTopLimit);
+            _dockRt.anchoredPosition = new Vector2(_dockRt.anchoredPosition.x, dockTop - halfHeight - anchorY);
+            if (_smartInteractBtn != null)
+            {
+                // 交互按钮底边放到大招键顶（32+306s）上方 8；右缘让出触控模式下的连击面板（距右 330）
+                var siRt = (RectTransform)_smartInteractBtn.transform;
+                siRt.anchoredPosition = new Vector2(Mathf.Min(60f, size.x * 0.34f - 472f),
+                    Mathf.Max(0f, 32f + 306f * s + 8f + 26f - size.y * 0.44f));
+            }
+        }
+
+        private readonly Vector3[] _corners = new Vector3[4];
+
+        // 右手按键弧的最左缘（开发者飞行时连同左侧升降键），换算成 space 里距左边的距离；触控没显示时返回 +∞
+        public float RightClusterLeftEdge(RectTransform space)
+        {
+            if (_root == null || !_root.activeInHierarchy || _actionArcRt == null || space == null) return float.PositiveInfinity;
+            _actionArcRt.GetWorldCorners(_corners);
+            float edge = space.InverseTransformPoint(_corners[0]).x;
+            if (_flightBtnsRoot != null && _flightBtnsRoot.activeInHierarchy)
+            {
+                ((RectTransform)_flightBtnsRoot.transform).GetWorldCorners(_corners);
+                edge = Mathf.Min(edge, space.InverseTransformPoint(_corners[0]).x);
+            }
+            return edge - space.rect.xMin;
         }
 
         public void SyncVisibility()
@@ -453,6 +523,11 @@ namespace ZhongshengZhiMen
                     JumpHeld = false;
                     FlyUpHeld = false;
                     FlyDownHeld = false;
+                    // 隐藏时手指抬起收不到 OnPointerUp：按住中的攻击蓄力和弓箭瞄准在这里撤掉，不放箭。
+                    _atkHoldStart = -1f;
+                    if (c != null && c.Archery != null) c.Archery.touchAimHeld = false;
+                    // 弹层期间镜头不消费拖动量，留下的余量会在关弹层后第一帧一次性转过去。
+                    _pendingLookDelta = Vector2.zero;
                 }
             }
         }
@@ -801,8 +876,10 @@ namespace ZhongshengZhiMen
                 if (dynamicMode && RectTransformUtility.ScreenPointToLocalPointInRectangle(areaRt, e.position, e.pressEventCamera, out Vector2 lp))
                 {
                     Vector2 anchored = lp + new Vector2(areaRt.rect.width * 0.5f, areaRt.rect.height * 0.5f);
-                    anchored.x = Mathf.Clamp(anchored.x, 110f, Mathf.Max(130f, areaRt.rect.width - 110f));
-                    anchored.y = Mathf.Clamp(anchored.y, 110f, Mathf.Max(130f, areaRt.rect.height - 110f));
+                    // 环半径 98 + 光晕 4，随摇杆缩放；缩放 1 时边距仍是 110。
+                    float edge = 102f * ringRt.localScale.x + 8f;
+                    anchored.x = Mathf.Clamp(anchored.x, edge, Mathf.Max(edge + 20f, areaRt.rect.width - edge));
+                    anchored.y = Mathf.Clamp(anchored.y, edge, Mathf.Max(edge + 20f, areaRt.rect.height - edge));
                     ringRt.anchoredPosition = anchored;
                 }
                 UpdateStick(e);
@@ -821,6 +898,14 @@ namespace ZhongshengZhiMen
                 if (knobRt != null) knobRt.anchoredPosition = Vector2.zero;
                 if (dynamicMode && ringRt != null) ringRt.anchoredPosition = defaultCenter;
                 owner?.SetJoystickVector(Vector2.zero);
+            }
+
+            // 弹层或切键鼠把整组控件隐藏时收不到 OnPointerUp，不复位就会一直占着旧手指。
+            private void OnDisable()
+            {
+                _pointerId = -999;
+                if (knobRt != null) knobRt.anchoredPosition = Vector2.zero;
+                if (dynamicMode && ringRt != null) ringRt.anchoredPosition = defaultCenter;
             }
 
             private void UpdateStick(PointerEventData e)
@@ -855,12 +940,15 @@ namespace ZhongshengZhiMen
             {
                 if (e.pointerId == _pointerId) _pointerId = -999;
             }
+
+            private void OnDisable() => _pointerId = -999;
         }
 
         private class TouchPressButtonHandler : MonoBehaviour, IPointerDownHandler, IPointerUpHandler, IDragHandler
         {
             public System.Action onDown;
             public System.Action onUp;
+            public System.Action onCancel;   // 设了才区分系统取消；没设的键取消时照常走 onUp 清掉按住状态
             public RectTransform visualRt;
             public MobileTouchControlsUI lookOwner;
             public bool forwardDragToLook;
@@ -880,7 +968,28 @@ namespace ZhongshengZhiMen
             public void OnPointerUp(PointerEventData e)
             {
                 if (visualRt != null) visualRt.localScale = Vector3.one;
-                onUp?.Invoke();
+                // UGUI 把 TouchPhase.Canceled 和正常抬手一样发成 OnPointerUp
+                if (onCancel != null && IsCanceledTouch(e)) onCancel();
+                else onUp?.Invoke();
+            }
+
+            private static bool IsCanceledTouch(PointerEventData e)
+            {
+                var es = EventSystem.current;
+                var input = es != null && es.currentInputModule != null ? es.currentInputModule.input : null;
+                if (input == null) return false;
+                for (int i = 0; i < input.touchCount; i++)
+                {
+                    Touch t = input.GetTouch(i);
+                    if (t.fingerId == e.pointerId) return t.phase == TouchPhase.Canceled;
+                }
+                return false;
+            }
+
+            // 隐藏时只恢复按下缩放，不补发 onUp，免得开菜单时打出一刀或放出一箭。
+            private void OnDisable()
+            {
+                if (visualRt != null) visualRt.localScale = Vector3.one;
             }
         }
     }

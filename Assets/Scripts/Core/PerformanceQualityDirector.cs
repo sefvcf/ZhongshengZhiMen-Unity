@@ -28,6 +28,18 @@ namespace ZhongshengZhiMen
         public GameSettingsData Settings { get; private set; } = new GameSettingsData();
 
         private bool _runtimeTouchInputActive = false;
+        private float _lastTouchTime = -10f;
+        private static KeyCode[] _nonMouseKeys;
+
+        // 只在「本帧有按键且有鼠标按下」时才调用，平时不遍历
+        private static bool AnyNonMouseKeyDown()
+        {
+            if (_nonMouseKeys == null)
+                _nonMouseKeys = System.Array.FindAll((KeyCode[])System.Enum.GetValues(typeof(KeyCode)), k => k != KeyCode.None && (k < KeyCode.Mouse0 || k > KeyCode.Mouse6));
+            for (int i = 0; i < _nonMouseKeys.Length; i++)
+                if (Input.GetKeyDown(_nonMouseKeys[i])) return true;
+            return false;
+        }
         private bool _lastTouchMode = false;
         private int _lastScreenW = -1;
         private int _lastScreenH = -1;
@@ -189,6 +201,9 @@ namespace ZhongshengZhiMen
             var urp = GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
             if (urp != null)
             {
+#if UNITY_EDITOR
+                EditorPipelineRestore.Remember(urp);
+#endif
                 urp.renderScale = Mathf.Clamp(s.renderScale, 0.70f, 1.50f);
                 urp.msaaSampleCount = s.msaaLevel >= 4 ? 4 : s.msaaLevel >= 2 ? 2 : 1;
                 if (s.shadowQuality <= 0)
@@ -286,10 +301,22 @@ namespace ZhongshengZhiMen
                 if (!Application.isMobilePlatform && !WebGLPlatform.IsMobileWeb)
                 {
                     if (Input.touchCount > 0)
+                    {
                         _runtimeTouchInputActive = true;
-                    else if (Input.anyKeyDown || Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1)
-                             || Mathf.Abs(Input.GetAxisRaw("Mouse X")) > 0.15f || Mathf.Abs(Input.GetAxisRaw("Mouse Y")) > 0.15f)
-                        _runtimeTouchInputActive = false;
+                        _lastTouchTime = Time.unscaledTime;
+                    }
+                    else
+                    {
+                        // Windows 触屏笔记本会把触摸同时转成鼠标点击和位移，抬手后一两帧还会到；
+                        // 触摸后 0.5 秒内只认键盘，不认鼠标，免得触控和键鼠界面来回跳
+                        bool mouseDown = Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2);
+                        bool mouseInput = mouseDown || Mathf.Abs(Input.GetAxisRaw("Mouse X")) > 0.15f || Mathf.Abs(Input.GetAxisRaw("Mouse Y")) > 0.15f;
+                        // 同一帧既有键盘又有触摸转出的鼠标点击时，逐个查键盘键，键盘照样算
+                        bool keyInput = Input.anyKeyDown && (!mouseDown || AnyNonMouseKeyDown());
+                        bool touchEcho = Time.unscaledTime - _lastTouchTime < 0.5f;
+                        if (keyInput || (mouseInput && !touchEcho))
+                            _runtimeTouchInputActive = false;
+                    }
                 }
             }
 
@@ -552,27 +579,87 @@ namespace ZhongshengZhiMen
 
         private static void SetURPScreenSpaceAO(UniversalRenderPipelineAsset urp, bool enableSsao)
         {
+            foreach (var feat in RendererFeatures(urp))
+            {
+                if (feat.GetType().Name.IndexOf("AmbientOcclusion", StringComparison.OrdinalIgnoreCase) < 0) continue;
+#if UNITY_EDITOR
+                EditorPipelineRestore.RememberFeature(feat);
+#endif
+                feat.SetActive(enableSsao);
+            }
+        }
+
+        private static List<ScriptableRendererFeature> RendererFeatures(UniversalRenderPipelineAsset urp)
+        {
+            var result = new List<ScriptableRendererFeature>();
             try
             {
                 var field = typeof(UniversalRenderPipelineAsset).GetField("m_RendererDataList", BindingFlags.Instance | BindingFlags.NonPublic);
-                if (field == null) return;
-                if (field.GetValue(urp) is ScriptableRendererData[] list)
+                if (field != null && field.GetValue(urp) is ScriptableRendererData[] list)
                 {
                     for (int r = 0; r < list.Length; r++)
                     {
                         if (list[r] == null || list[r].rendererFeatures == null) continue;
                         for (int f = 0; f < list[r].rendererFeatures.Count; f++)
-                        {
-                            var feat = list[r].rendererFeatures[f];
-                            if (feat != null && feat.GetType().Name.IndexOf("AmbientOcclusion", StringComparison.OrdinalIgnoreCase) >= 0)
-                            {
-                                feat.SetActive(enableSsao);
-                            }
-                        }
+                            if (list[r].rendererFeatures[f] != null) result.Add(list[r].rendererFeatures[f]);
                     }
                 }
             }
             catch (Exception) { /* Safe fallback if URP stripped feature reflection */ }
+            return result;
         }
+
+#if UNITY_EDITOR
+        // 编辑器里 Play 时改的是工程里那份 URP 资产和渲染器数据，退出 Play 不会自动还原，
+        // 玩过一次低档后编辑器预览就一直停在低渲染比例。第一次改动前记下原值，退出 Play 时只写回改过的项。
+        // 记录放在静态类里、按退出 Play 还原，不跟组件生命周期走：场景里有多个画质组件时，
+        // 先卸载的那个不能把别人正在用的值改掉。
+        private static class EditorPipelineRestore
+        {
+            private static UniversalRenderPipelineAsset _urp;
+            private static float _renderScale, _shadowDistance;
+            private static int _msaa, _cascades;
+            private static readonly Dictionary<ScriptableRendererFeature, bool> _features = new Dictionary<ScriptableRendererFeature, bool>();
+
+            public static void Remember(UniversalRenderPipelineAsset urp)
+            {
+                if (_urp != null || !Application.isPlaying) return;   // 编辑模式下的改动本来就该保留
+                _urp = urp;
+                _renderScale = urp.renderScale;
+                _msaa = urp.msaaSampleCount;
+                _shadowDistance = urp.shadowDistance;
+                _cascades = urp.shadowCascadeCount;
+                UnityEditor.EditorApplication.playModeStateChanged += OnPlayModeChanged;
+                UnityEditor.AssemblyReloadEvents.beforeAssemblyReload += Restore;   // Play 中重编脚本会清空静态快照，重载前先还原
+            }
+
+            public static void RememberFeature(ScriptableRendererFeature feat)
+            {
+                if (_urp != null && !_features.ContainsKey(feat)) _features.Add(feat, feat.isActive);
+            }
+
+            private static void OnPlayModeChanged(UnityEditor.PlayModeStateChange change)
+            {
+                if (change == UnityEditor.PlayModeStateChange.ExitingPlayMode) Restore();
+            }
+
+            private static void Restore()
+            {
+                UnityEditor.EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+                UnityEditor.AssemblyReloadEvents.beforeAssemblyReload -= Restore;
+                if (_urp != null)
+                {
+                    _urp.renderScale = _renderScale;
+                    _urp.msaaSampleCount = _msaa;
+                    _urp.shadowDistance = _shadowDistance;
+                    _urp.shadowCascadeCount = _cascades;
+                }
+                foreach (var kv in _features)
+                    if (kv.Key != null) kv.Key.SetActive(kv.Value);
+                _urp = null;
+                _features.Clear();
+            }
+        }
+#endif
     }
 }

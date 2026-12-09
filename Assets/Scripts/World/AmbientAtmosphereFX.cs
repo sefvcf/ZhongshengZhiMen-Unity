@@ -78,25 +78,45 @@ namespace ZhongshengZhiMen
             var sh = Shader.Find("Universal Render Pipeline/Particles/Unlit") ?? Shader.Find("Universal Render Pipeline/Unlit");
             if (sh != null)
             {
-                _mat = new Material(sh);
-                _mat.SetFloat("_Surface", 1f);
-                _mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                _mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                _mat.SetInt("_ZWrite", 0);
-                _mat.renderQueue = 3000;
-                _mat.color = Color.white;
-                if (_softDotTex != null)
-                {
-                    if (_mat.HasProperty("_BaseMap")) _mat.SetTexture("_BaseMap", _softDotTex);
-                    _mat.mainTexture = _softDotTex;
-                }
+                _mat = new Material(sh) { color = Color.white };
+                MakeSoftTransparent(_mat, _softDotTex);
                 _rend.sharedMaterial = _mat;
             }
             _rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _rend.receiveShadows = false;
         }
 
-        private static Texture2D BuildSoftRadialDotTexture(int size)
+        private static Texture2D _sharedSoftDot;
+
+        // URP 粒子着色器默认不透明、贴图纯白，直接 new 出来的材质会把每个粒子画成实心方块。
+        // 统一走这里：换成柔边圆点贴图并改为半透明。编辑器生成器要存进场景或资产，传入已存盘的贴图。
+        public static Material SoftParticleMaterial(Shader shader, Color color, Texture2D dot = null)
+        {
+            var m = new Material(shader) { color = color };
+            if (dot == null)
+            {
+                if (_sharedSoftDot == null) _sharedSoftDot = BuildSoftRadialDotTexture(64);
+                dot = _sharedSoftDot;
+            }
+            MakeSoftTransparent(m, dot);
+            return m;
+        }
+
+        // dot 传 null 时不换贴图，只改半透明（拖尾、线条类用）。
+        public static void MakeSoftTransparent(Material m, Texture2D dot)
+        {
+            if (dot != null) m.SetTexture("_BaseMap", dot);
+            m.SetFloat("_Surface", 1f);   // URP 17 粒子着色器按 _Surface 决定是否输出 alpha
+            m.SetFloat("_Blend", 0f);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        }
+
+        public static Texture2D BuildSoftRadialDotTexture(int size)
         {
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false, false)
             {

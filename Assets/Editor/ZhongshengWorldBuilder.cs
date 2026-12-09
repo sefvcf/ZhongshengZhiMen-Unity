@@ -85,6 +85,11 @@ namespace ZhongshengZhiMen.EditorTools
         [MenuItem("众生之门 (Zhongsheng)/一键生成开放大世界 (全碰撞·真实水体·多营地)")]
         public static void BuildFullOpenWorld()
         {
+            // 先搬走微粒材质，下面整目录删除时保住它的 GUID；搬不了就停在清目录之前，原件不动。
+            // 用异常而不是 return：V26、截图验证等调用方要跟着停下，不能接着打开、修复、保存旧场景。
+            if (!MoveLegacySoftMoteMaterial())
+                throw new System.InvalidOperationException("[SpiritMotes] 已中止重建，PBRMats 未清理：" + LegacySoftMoteMaterialPath + " 无法搬到 " + SoftMoteMaterialPath
+                    + "。两处都有材质时，先确认场景引用的是哪一份，移走另一份后再重建。");
             if (Directory.Exists("Assets/Generated/PBRMats"))
             {
                 Directory.Delete("Assets/Generated/PBRMats", true);
@@ -2382,15 +2387,69 @@ namespace ZhongshengZhiMen.EditorTools
             shape.shapeType = ParticleSystemShapeType.Sphere;
             shape.radius = radius;
             var rend = go.GetComponent<ParticleSystemRenderer>();
-            if (_sharedMoteParticleMat == null)
-            {
-                _sharedMoteParticleMat = new Material(Shader.Find("Universal Render Pipeline/Particles/Unlit")) { color = Color.white };
-                EnsureDirectory("Assets/Generated/PBRMats");
-                string mPath = "Assets/Generated/PBRMats/SharedSpiritMotes.mat";
-                if (File.Exists(mPath)) AssetDatabase.DeleteAsset(mPath);
-                AssetDatabase.CreateAsset(_sharedMoteParticleMat, mPath);
-            }
+            if (_sharedMoteParticleMat == null) _sharedMoteParticleMat = EnsureSoftMoteMaterial();
             rend.sharedMaterial = _sharedMoteParticleMat;
+        }
+
+        // 放在 FX 而不是 PBRMats：完整重建会把 PBRMats 整个删掉（连 .meta），材质 GUID 随之改变
+        private const string SoftMoteFolder = "Assets/Generated/FX";
+        public const string SoftMoteMaterialPath = SoftMoteFolder + "/SharedSpiritMotes.mat";
+        public const string LegacySoftMoteMaterialPath = "Assets/Generated/PBRMats/SharedSpiritMotes.mat";
+        private const string SoftMoteTexturePath = SoftMoteFolder + "/SharedSpiritMotes_SoftDot.asset";
+
+        /// <summary>
+        /// 旧位置的微粒材质用 MoveAsset 搬到 FX，GUID 不变，引用它的场景不受影响。
+        /// 返回 false 表示旧材质还留在 PBRMats（新旧两处都有，或搬移失败），调用方不能清 PBRMats。
+        /// </summary>
+        public static bool MoveLegacySoftMoteMaterial()
+        {
+            if (AssetDatabase.LoadAssetAtPath<Material>(LegacySoftMoteMaterialPath) == null) return true;
+            if (AssetDatabase.LoadAssetAtPath<Material>(SoftMoteMaterialPath) != null) return false;
+            if (!AssetDatabase.IsValidFolder(SoftMoteFolder)) AssetDatabase.CreateFolder("Assets/Generated", "FX");
+            string err = AssetDatabase.MoveAsset(LegacySoftMoteMaterialPath, SoftMoteMaterialPath);
+            if (string.IsNullOrEmpty(err)) return true;
+            Debug.LogWarning("[SpiritMotes] 搬移旧微粒材质失败: " + err);
+            return false;
+        }
+
+        /// <summary>
+        /// 环境微粒材质：原地更新同一个 .mat（GUID 不变，已生成的场景直接受益）。
+        /// Particles/Unlit 默认贴图是纯白、默认不透明，不设贴图和透明时每颗微粒都画成实心方块。
+        /// </summary>
+        public static Material EnsureSoftMoteMaterial()
+        {
+            if (!MoveLegacySoftMoteMaterial())
+            {
+                Debug.LogWarning("[SpiritMotes] 新旧位置的微粒材质冲突，本次不改：" + LegacySoftMoteMaterialPath + " / " + SoftMoteMaterialPath);
+                return null;
+            }
+            var tex = EnsureSoftDotTexture();
+            var sh = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+            var mat = AssetDatabase.LoadAssetAtPath<Material>(SoftMoteMaterialPath);
+            if (mat == null)
+            {
+                mat = new Material(sh);
+                AssetDatabase.CreateAsset(mat, SoftMoteMaterialPath);
+            }
+            else if (sh != null && mat.shader != sh) mat.shader = sh;
+
+            mat.color = Color.white;
+            AmbientAtmosphereFX.MakeSoftTransparent(mat, tex);
+            EditorUtility.SetDirty(mat);
+            return mat;
+        }
+
+        // 生成器做的粒子材质会存进场景或资产，贴图也得是存盘的资产，不能用运行时临时贴图
+        public static Texture2D EnsureSoftDotTexture()
+        {
+            EnsureDirectory(SoftMoteFolder);   // 与生成器其它资产同样的建目录方式（全新克隆时 Generated 还没导入）
+            var tex = AssetDatabase.LoadAssetAtPath<Texture2D>(SoftMoteTexturePath);
+            if (tex == null)
+            {
+                tex = AmbientAtmosphereFX.BuildSoftRadialDotTexture(64);
+                AssetDatabase.CreateAsset(tex, SoftMoteTexturePath);
+            }
+            return tex;
         }
 
         internal static float SmoothStep(float e0, float e1, float x)
